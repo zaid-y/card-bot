@@ -14,7 +14,7 @@ function load(file, fallback) {
 // shortcut: rewrites the whole file on every change, fine for one server; move to SQLite if it grows big.
 const save = (file, data) => fs.writeFileSync(file, JSON.stringify(data, null, 2));
 
-const config = { finalAction: 'ban', timeoutMinutes: 1440, roles: {}, announceChannel: null, trapChannel: null, deleteLogChannel: null, statusChannel: null, statusDmUsers: [], ...load(CONFIG_FILE, {}) };
+const config = { finalAction: 'ban', timeoutMinutes: 1440, roles: {}, announceChannel: null, trapChannel: null, deleteLogChannel: null, statusChannel: null, statusDmUsers: [], cardDmUsers: [], ...load(CONFIG_FILE, {}) };
 const cards = load(CARDS_FILE, {}); // { guildId: { userId: yellowCount } }
 
 // Writes only the given keys on top of what's on disk now, so hand edits to config.json made
@@ -115,8 +115,8 @@ async function announce(guild, fallback, payload) {
   const channel = (config.announceChannel && await guild.channels.fetch(config.announceChannel).catch(() => null)) || fallback;
   // Users get pinged; roles and @everyone never do (pinging a star role would ping everyone wearing it).
   const ok = await channel.send({ ...payload, allowedMentions: { parse: ['users'] } }).then(() => true, () => false);
-  // The same card goes to the admins' DMs (the statusDmUsers list), never pinging anyone.
-  await Promise.all(config.statusDmUsers.map((id) => guild.client.users.fetch(id)
+  // The same card goes to the cardDmUsers' DMs, never pinging anyone.
+  await Promise.all(config.cardDmUsers.map((id) => guild.client.users.fetch(id)
     .then((u) => u.send({ ...payload, allowedMentions: { parse: [] } }))
     .catch((e) => console.error(`Card DM to ${id} failed:`, e.message))));
   return ok;
