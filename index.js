@@ -215,9 +215,13 @@ async function handle(i) {
   }
   if (cmd === 'clearcards') {
     const id = i.options.getUser('user').id;
+    if (id === i.user.id) return i.reply({ ...ephemeral, content: '❌ ล้างดาวของตัวเองไม่ได้' });
+    const member = await i.guild.members.fetch(id).catch(() => null);
+    // Same rank rule as the punish commands: no clearing people ranked at or above you.
+    if (member && i.guild.ownerId !== i.user.id && i.member.roles.highest.comparePositionTo(member.roles.highest) <= 0)
+      return i.reply({ ...ephemeral, content: `❌ <@${id}>: ยศของเขาเท่ากับหรือสูงกว่าคุณ` });
     delete cards[i.guildId]?.[id];
     save(CARDS_FILE, cards);
-    const member = await i.guild.members.fetch(id).catch(() => null);
     const roleIds = Object.values(config.roles).filter(Boolean);
     let warn = '';
     if (member && roleIds.length) await member.roles.remove(roleIds).catch((e) => { warn = ` (⚠️ ลบยศไม่ได้: ${e.message})`; });
