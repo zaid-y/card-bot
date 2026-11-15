@@ -1,0 +1,17 @@
+# systemd service for the Linux server: starts on boot, restarts on crash,
+# and stops with SIGTERM so the bot can post its offline message and hide the trap channel.
+[Unit]
+Description=Card Bot (Discord)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=ubuntu
+WorkingDirectory=/home/ubuntu/card-bot
+ExecStart=/usr/bin/node --env-file=.env index.js
+Restart=always
+RestartSec=5
+TimeoutStopSec=15
+
+[Install]
+WantedBy=multi-user.target

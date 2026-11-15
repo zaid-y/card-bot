@@ -1,0 +1,13 @@
+{
+  "name": "card-bot",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "start": "node --env-file=.env index.js",
+    "test": "node test.js",
+    "stop": "node -e \"require('fs').writeFileSync('stop.flag','')\""
+  },
+  "dependencies": {
+    "discord.js": "^14.28.1"
+  }
+}
