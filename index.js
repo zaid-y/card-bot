@@ -279,6 +279,32 @@ async function whoDeleted(msg) {
   return found ? `<@${found}>` : 'เจ้าของข้อความลบเอง';
 }
 
+// Discord deletes a message's files along with it, so keep a copy of each file when it's posted.
+// shortcut: kept in memory only, so files posted before the last restart can't be shown; fine for one server.
+const FILE_LIMIT = 10 * 1024 * 1024; // a bot can upload 10 MB per message on a server without boosts
+const CACHE_LIMIT = 150 * 1024 * 1024; // oldest files are dropped past this, to keep RAM use small
+const fileCache = new Map(); // messageId -> [{ name, attachment: Buffer }], oldest first
+let cacheBytes = 0;
+const dropCached = (id) => { for (const f of fileCache.get(id) ?? []) cacheBytes -= f.attachment.length; fileCache.delete(id); };
+
+client.on('messageCreate', async (msg) => {
+  if (!config.deleteLogChannel || !msg.inGuild() || msg.author.bot || !msg.attachments.size || msg.channelId === config.deleteLogChannel) return;
+  const files = [];
+  let size = 0;
+  for (const a of msg.attachments.values()) {
+    if (size + a.size > FILE_LIMIT) continue; // over the upload limit: listed by name only
+    const res = await fetch(a.url).catch(() => null);
+    if (!res?.ok) continue;
+    const attachment = Buffer.from(await res.arrayBuffer());
+    files.push({ name: a.name, attachment });
+    size += attachment.length;
+  }
+  if (!files.length) return;
+  fileCache.set(msg.id, files);
+  cacheBytes += size;
+  while (cacheBytes > CACHE_LIMIT) dropCached(fileCache.keys().next().value);
+});
+
 client.on('messageDelete', async (msg) => {
   if (!config.deleteLogChannel || !msg.inGuild() || msg.channelId === config.deleteLogChannel || msg.author?.bot) return;
   const logChannel = await msg.guild.channels.fetch(config.deleteLogChannel).catch(() => null);
@@ -293,8 +319,11 @@ client.on('messageDelete', async (msg) => {
     if (msg.attachments.size) lines.push(`- **ไฟล์แนบ:** ${msg.attachments.map((a) => a.name).join(', ')}`);
     if (!msg.content && !msg.attachments.size) lines.push('- **ข้อความ:** (ไม่มีข้อความ เช่น สติกเกอร์หรือ embed)');
   }
+  const files = fileCache.get(msg.id) ?? [];
+  dropCached(msg.id);
+  if (!msg.partial && msg.attachments.size > files.length) lines.push('- ⚠️ บางไฟล์ใหญ่เกิน 10 MB จึงแนบมาไม่ได้');
   // Never ping anyone from the log.
-  await logChannel.send({ content: lines.join('\n').slice(0, 2000), allowedMentions: { parse: [] } }).catch((e) => console.error('Delete log failed:', e.message));
+  await logChannel.send({ content: lines.join('\n').slice(0, 2000), files, allowedMentions: { parse: [] } }).catch((e) => console.error('Delete log failed:', e.message));
 });
 
 // Trap channel: anyone who posts there is banned. Catches hacked accounts and spam bots.
