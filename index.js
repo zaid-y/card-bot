@@ -283,8 +283,10 @@ async function whoDeleted(msg) {
 // shortcut: kept in memory only, so files posted before the last restart can't be shown; fine for one server.
 const FILE_LIMIT = 10 * 1024 * 1024; // a bot can upload 10 MB per message on a server without boosts
 const CACHE_LIMIT = 150 * 1024 * 1024; // oldest files are dropped past this, to keep RAM use small
-const fileCache = new Map(); // messageId -> [{ name, attachment: Buffer }], oldest first
-let cacheBytes = 0;
+const INFLIGHT_LIMIT = 50 * 1024 * 1024; // downloads running at once, so an upload flood can't fill RAM
+const fileCache = new Map(); // messageId -> [{ id, name, attachment: Buffer }], oldest first
+let cacheBytes = 0, inflightBytes = 0;
+const deletedWhileDownloading = new Set();
 const dropCached = (id) => { for (const f of fileCache.get(id) ?? []) cacheBytes -= f.attachment.length; fileCache.delete(id); };
 
 client.on('messageCreate', async (msg) => {
@@ -293,17 +295,24 @@ client.on('messageCreate', async (msg) => {
   let size = 0;
   for (const a of msg.attachments.values()) {
     if (size + a.size > FILE_LIMIT) continue; // over the upload limit: listed by name only
-    const res = await fetch(a.url).catch(() => null);
-    if (!res?.ok) continue;
-    const attachment = Buffer.from(await res.arrayBuffer());
-    files.push({ name: a.name, attachment });
-    size += attachment.length;
+    if (inflightBytes + a.size > INFLIGHT_LIMIT) break;
+    inflightBytes += a.size; // reserved before downloading
+    try {
+      const res = await fetch(a.url);
+      if (!res.ok) continue;
+      const attachment = Buffer.from(await res.arrayBuffer());
+      if (attachment.length > FILE_LIMIT) continue;
+      files.push({ id: a.id, name: a.name, attachment });
+      size += attachment.length;
+    } catch { /* download failed: listed by name only */ } finally { inflightBytes -= a.size; }
   }
-  if (!files.length) return;
+  // Deleted before the download finished: the delete log already went out, so don't keep it.
+  if (deletedWhileDownloading.delete(msg.id) || !files.length) return;
   fileCache.set(msg.id, files);
   cacheBytes += size;
   while (cacheBytes > CACHE_LIMIT) dropCached(fileCache.keys().next().value);
 });
+client.on('messageDeleteBulk', (msgs) => { for (const id of msgs.keys()) dropCached(id); });
 
 client.on('messageDelete', async (msg) => {
   if (!config.deleteLogChannel || !msg.inGuild() || msg.channelId === config.deleteLogChannel || msg.author?.bot) return;
@@ -319,9 +328,14 @@ client.on('messageDelete', async (msg) => {
     if (msg.attachments.size) lines.push(`- **ไฟล์แนบ:** ${msg.attachments.map((a) => a.name).join(', ')}`);
     if (!msg.content && !msg.attachments.size) lines.push('- **ข้อความ:** (ไม่มีข้อความ เช่น สติกเกอร์หรือ embed)');
   }
-  const files = fileCache.get(msg.id) ?? [];
+  // Only files still on the message: one removed by an edit must not come back in the log.
+  const files = msg.partial ? [] : (fileCache.get(msg.id) ?? []).filter((f) => msg.attachments.has(f.id));
+  if (!fileCache.has(msg.id) && msg.attachments.size) {
+    deletedWhileDownloading.add(msg.id);
+    setTimeout(() => deletedWhileDownloading.delete(msg.id), 60_000).unref();
+  }
   dropCached(msg.id);
-  if (!msg.partial && msg.attachments.size > files.length) lines.push('- ⚠️ บางไฟล์ใหญ่เกิน 10 MB จึงแนบมาไม่ได้');
+  if (!msg.partial && msg.attachments.size > files.length) lines.push('- ⚠️ บางไฟล์แนบมาไม่ได้ (ใหญ่เกิน 10 MB หรือโหลดไม่ทัน)');
   // Never ping anyone from the log.
   await logChannel.send({ content: lines.join('\n').slice(0, 2000), files, allowedMentions: { parse: [] } }).catch((e) => console.error('Delete log failed:', e.message));
 });
