@@ -398,8 +398,19 @@ client.once('clientReady', async () => {
   console.log(`Online${shown ? ', trap channel shown again' : ''}`);
 });
 
+// DMs the cardDmUsers who used which command and with what, including attempts without permission.
+function reportCommand(i) {
+  const show = (o) => ({ 6: `<@${o.value}>`, 7: `<#${o.value}>`, 8: `<@&${o.value}>` })[o.type] ?? o.value;
+  const content = [`📝 <@${i.user.id}> (${i.user.username}) ใช้คำสั่ง **/${i.commandName}** ใน <#${i.channelId}>`,
+    ...i.options.data.map((o) => `- **${o.name}:** ${show(o)}`)].join('\n').slice(0, 2000);
+  for (const id of config.cardDmUsers.filter((id) => id !== i.user.id)) // no report for your own commands
+    client.users.fetch(id).then((u) => u.send({ content, allowedMentions: { parse: [] } }))
+      .catch((e) => console.error(`Command report to ${id} failed:`, e.message));
+}
+
 client.on('interactionCreate', async (i) => {
   if (!i.isChatInputCommand() || !i.inGuild()) return;
+  reportCommand(i);
   try { await handle(i); }
   catch (e) {
     console.error(e);
