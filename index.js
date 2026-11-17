@@ -99,13 +99,14 @@ async function giveStarRole(member, stage) {
 }
 
 // The warning card used both in DMs and in the announce channel.
-function warnCard(guild, { names, offense, color, roleId, reason, victims }) {
+// avatar: the offender's profile picture; the server icon when there's none (e.g. several people on one card).
+function warnCard(guild, { names, offense, color, roleId, reason, victims, avatar }) {
   return new EmbedBuilder()
     .setColor(color)
     .setTitle(`ตักเตือน ${names}`.slice(0, 256))
     .setDescription(['## ความผิด', `➡ ${offense}${roleId ? ` <@&${roleId}>` : ''}`, '## สาเหตุ', `➡ ${reason}`,
       '## ผู้ถูกกระทำ', `➡ ${victims || '-'}`].join('\n').slice(0, 4096))
-    .setThumbnail(guild.iconURL())
+    .setThumbnail(avatar ?? guild.iconURL())
     .setFooter({ text: guild.name })
     .setTimestamp();
 }
@@ -153,7 +154,7 @@ async function handleOne(i, cmd, id, text) {
 
   // DM first: after a ban/kick the bot usually can't reach them anymore.
   const color = COLOR[stage];
-  const card = warnCard(i.guild, { names: member.displayName, offense: label, color, reason: text, victims: i.options.getString('victims') });
+  const card = warnCard(i.guild, { names: member.displayName, offense: label, color, reason: text, victims: i.options.getString('victims'), avatar: member.displayAvatarURL() });
   const dmOk = await sendDm(member, { embeds: [card] });
 
   // Roles are pointless once someone is kicked or banned.
@@ -168,7 +169,7 @@ async function handleOne(i, cmd, id, text) {
   }
 
   return [`✅ <@${id}>: ${label}${dmOk ? '' : ' (⚠️ ส่ง DM ไม่ได้)'}${roleWarn}`,
-    { id, name: member.displayName, offense: label, color, roleId: config.roles[stage] }];
+    { id, name: member.displayName, offense: label, color, roleId: config.roles[stage], avatar: member.displayAvatarURL() }];
 }
 
 async function handle(i) {
@@ -239,17 +240,18 @@ async function handle(i) {
     const [a, p] = await handleOne(i, cmd, id, text);
     adminLines.push(a);
     if (p) {
-      if (!groups.has(p.offense)) groups.set(p.offense, { color: p.color, roleId: p.roleId, ids: [], names: [] });
+      if (!groups.has(p.offense)) groups.set(p.offense, { color: p.color, roleId: p.roleId, ids: [], names: [], avatars: [] });
       const g = groups.get(p.offense);
       g.ids.push(p.id);
       g.names.push(p.name);
+      g.avatars.push(p.avatar);
     }
   }
   if (groups.size) {
     const victims = i.options.getString('victims');
     // One card per star (people in one command can land on different stars); mentions above them ping the offenders.
     const embeds = [...groups].map(([offense, g]) =>
-      warnCard(i.guild, { names: g.names.join(', '), offense, color: g.color, roleId: g.roleId, reason: text, victims }));
+      warnCard(i.guild, { names: g.names.join(', '), offense, color: g.color, roleId: g.roleId, reason: text, victims, avatar: g.avatars.length === 1 ? g.avatars[0] : null }));
     const content = [...groups.values()].flatMap((g) => g.ids).map((id) => `<@${id}>`).join(' ').slice(0, 2000);
     if (!(await announce(i.guild, i.channel, { content, embeds }))) adminLines.push('⚠️ โพสต์ประกาศไม่ได้');
   }
@@ -352,7 +354,7 @@ client.on('messageCreate', async (msg) => {
   catch (e) { return console.error(`Trap: ban failed for ${msg.author.tag}:`, e.message); }
   console.log(`Trap: banned ${msg.author.tag}`);
   await announce(msg.guild, msg.channel, { content: `<@${member.id}>`, embeds: [warnCard(msg.guild,
-    { names: member.displayName, offense: '⛔ แบน', color: COLOR.ban, reason: `${why} <#${msg.channelId}>` })] });
+    { names: member.displayName, offense: '⛔ แบน', color: COLOR.ban, reason: `${why} <#${msg.channelId}>`, avatar: member.displayAvatarURL() })] });
 });
 
 // ---- Offline/online: hide the trap channel while the bot can't guard it ----
