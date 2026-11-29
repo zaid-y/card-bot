@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { Client, GatewayIntentBits, SlashCommandBuilder, PermissionFlagsBits, MessageFlags, ChannelType, Partials, AuditLogEvent, EmbedBuilder } = require('discord.js');
+const { Client, GatewayIntentBits, SlashCommandBuilder, PermissionFlagsBits, MessageFlags, ChannelType, Partials, AuditLogEvent, EmbedBuilder,
+  ActionRowBuilder, StringSelectMenuBuilder, ComponentType } = require('discord.js');
 const { parseUsers, addYellow, LADDER } = require('./logic');
 
 const CONFIG_FILE = path.join(__dirname, 'config.json');
@@ -14,7 +15,7 @@ function load(file, fallback) {
 // shortcut: rewrites the whole file on every change, fine for one server; move to SQLite if it grows big.
 const save = (file, data) => fs.writeFileSync(file, JSON.stringify(data, null, 2));
 
-const config = { finalAction: 'ban', timeoutMinutes: 1440, roles: {}, announceChannel: null, trapChannel: null, deleteLogChannel: null, statusChannel: null, statusDmUsers: [], cardDmUsers: [], ...load(CONFIG_FILE, {}) };
+const config = { roles: {}, announceChannel: null, trapChannel: null, deleteLogChannel: null, statusChannel: null, statusDmUsers: [], cardDmUsers: [], trapExempt: [], ...load(CONFIG_FILE, {}) };
 const cards = load(CARDS_FILE, {}); // { guildId: { userId: yellowCount } }
 
 // Writes only the given keys on top of what's on disk now, so hand edits to config.json made
@@ -27,7 +28,11 @@ function updateConfig(patch) {
 // ---- Thai text ----
 const STAR = { yellow: '🟡 ดาวเหลือง', red: '🔴 ดาวแดง', green: '🟢 ดาวเขียว', suspect: '🩷 ดาวชมพู' };
 const COLOR = { yellow: 0xf1c40f, red: 0xe74c3c, green: 0x2ecc71, suspect: 0xff69b4, ban: 0x992d22 };
-const actionText = (a) => ({ ban: 'แบน', kick: 'เตะออกจากเซิร์ฟเวอร์', timeout: `หมดเวลา (time out) ${config.timeoutMinutes} นาที` })[a];
+// Red-star time out lengths the admin picks from, in minutes (Discord allows up to 28 days).
+const TIMEOUTS = [[5, '5 นาที'], [10, '10 นาที'], [30, '30 นาที'], [60, '1 ชั่วโมง'], [180, '3 ชั่วโมง'], [360, '6 ชั่วโมง'],
+  [720, '12 ชั่วโมง'], [1440, '1 วัน'], [4320, '3 วัน'], [10080, '7 วัน'], [20160, '14 วัน'], [40320, '28 วัน']];
+const minutesText = (m) => TIMEOUTS.find(([v]) => v === m)?.[1] ?? `${m} นาที`;
+const actionText = (a, minutes) => ({ ban: 'แบน', timeout: `หมดเวลา (time out) ${minutesText(minutes)}` })[a];
 
 // ---- Slash commands ----
 const users = (o) => o.setName('users').setDescription('แท็กสมาชิกหนึ่งคนหรือหลายคน: @a @b @c').setRequired(true);
@@ -46,9 +51,6 @@ const commands = [
   new SlashCommandBuilder().setName('cards').setDescription('ดูจำนวนดาวเหลืองของสมาชิก').addUserOption(user),
   new SlashCommandBuilder().setName('clearcards').setDescription('ล้างดาวทั้งหมดของสมาชิก (รวมดาวชมพู)').addUserOption(user),
   new SlashCommandBuilder().setName('settings').setDescription('ดูหรือเปลี่ยนการตั้งค่า')
-    .addStringOption((o) => o.setName('final_action').setDescription('ดาวเขียวทำอะไร')
-      .addChoices({ name: 'แบน (ban)', value: 'ban' }, { name: 'เตะ (kick)', value: 'kick' }))
-    .addIntegerOption((o) => o.setName('timeout_minutes').setDescription('ดาวแดง time out กี่นาที (สูงสุด 28 วัน)').setMinValue(1).setMaxValue(40320))
     .addRoleOption(roleOpt('yellow_role', 'ยศดาวเหลือง'))
     .addRoleOption(roleOpt('red_role', 'ยศดาวแดง'))
     .addRoleOption(roleOpt('green_role', 'ยศดาวเขียว'))
@@ -74,13 +76,24 @@ function badStarRole(i, r) {
 const sendDm = (member, content) => member.send(content).then(() => true, () => false);
 
 function canDo(member, action) {
-  return { ban: member.bannable, kick: member.kickable, timeout: member.moderatable }[action];
+  return { ban: member.bannable, timeout: member.moderatable }[action];
 }
 
-function punish(member, action, why) {
+function punish(member, action, why, minutes) {
   if (action === 'ban') return member.ban({ reason: why });
-  if (action === 'kick') return member.kick(why);
-  return member.timeout(config.timeoutMinutes * 60_000, why);
+  return member.timeout(minutes * 60_000, why);
+}
+
+// Asks the admin (in their private reply) how long the red-star time out is. Returns minutes, or null if they didn't pick in time.
+async function askTimeout(i) {
+  const menu = new StringSelectMenuBuilder().setCustomId('timeout').setPlaceholder('เลือกเวลา time out')
+    .addOptions(TIMEOUTS.map(([m, t]) => ({ label: t, value: String(m) })));
+  const msg = await i.editReply({ content: '🔴 มีคนจะได้ดาวแดง: จะ time out นานเท่าไหร่? (เลือกภายใน 60 วินาที)', components: [new ActionRowBuilder().addComponents(menu)] });
+  const pick = await msg.awaitMessageComponent({ componentType: ComponentType.StringSelect, filter: (c) => c.user.id === i.user.id, time: 60_000 }).catch(() => null);
+  if (!pick) return null;
+  const minutes = Number(pick.values[0]);
+  await pick.update({ content: `⏳ time out ${minutesText(minutes)}...`, components: [] });
+  return minutes;
 }
 
 // Gives the star role; ladder stars replace each other, the pink star is added on top. Returns a warning or ''.
@@ -124,7 +137,7 @@ async function announce(guild, fallback, payload) {
 }
 
 // Handles one member for /yellow /red /green /suspect /dm. Returns [line for the admin, public line or null].
-async function handleOne(i, cmd, id, text) {
+async function handleOne(i, cmd, id, text, minutes) {
   if (id === i.user.id || id === i.client.user.id) return [`❌ <@${id}>: ใช้กับตัวเองหรือบอทไม่ได้`, null];
   const member = await i.guild.members.fetch(id).catch(() => null);
   if (!member) return [`❌ <@${id}>: ไม่ได้อยู่ในเซิร์ฟเวอร์นี้`, null];
@@ -144,24 +157,25 @@ async function handleOne(i, cmd, id, text) {
   else if (cmd === 'green') { stage = 'green'; step = 4; newCount = 0; }
   else stage = 'suspect';
   if (stage === 'red') action = 'timeout';
-  // /green always bans; reaching green through yellows follows the kick/ban setting.
-  if (stage === 'green') action = cmd === 'green' ? 'ban' : config.finalAction;
+  if (stage === 'green') action = 'ban'; // green always bans, from /green or from yellows
+  // The time out length was picked before red was known for sure (cards can change meanwhile): stop rather than guess.
+  if (action === 'timeout' && !minutes) return [`❌ <@${id}>: ไม่ได้เลือกเวลา time out ลองใหม่อีกครั้ง`, null];
 
-  const label = STAR[stage] + (step ? ` (${step}/4)` : ' (ผู้ต้องสงสัย)') + (action ? ` → ${actionText(action)}` : '');
+  const label = STAR[stage] + (step ? ` (${step}/4)` : ' (ผู้ต้องสงสัย)') + (action ? ` → ${actionText(action, minutes)}` : '');
 
   // Check before DMing, so nobody is told they're punished when the bot can't do it.
-  if (action && !canDo(member, action)) return [`❌ <@${id}>: บอททำ "${actionText(action)}" ไม่ได้ (ยศของเขาสูงกว่าบอท หรือเป็นแอดมิน)`, null];
+  if (action && !canDo(member, action)) return [`❌ <@${id}>: บอททำ "${actionText(action, minutes)}" ไม่ได้ (ยศของเขาสูงกว่าบอท หรือเป็นแอดมิน)`, null];
 
-  // DM first: after a ban/kick the bot usually can't reach them anymore.
+  // DM first: after a ban the bot usually can't reach them anymore.
   const color = COLOR[stage];
   const card = warnCard(i.guild, { names: member.displayName, offense: label, color, reason: text, victims: i.options.getString('victims'), avatar: member.displayAvatarURL() });
   const dmOk = await sendDm(member, { embeds: [card] });
 
-  // Roles are pointless once someone is kicked or banned.
-  const roleWarn = stage && action !== 'ban' && action !== 'kick' ? await giveStarRole(member, stage) : '';
+  // Roles are pointless once someone is banned.
+  const roleWarn = stage && action !== 'ban' ? await giveStarRole(member, stage) : '';
   if (action) {
-    try { await punish(member, action, text); }
-    catch (e) { return [`❌ <@${id}>: ${actionText(action)} ไม่สำเร็จ: ${e.message}`, null]; }
+    try { await punish(member, action, text, minutes); }
+    catch (e) { return [`❌ <@${id}>: ${actionText(action, minutes)} ไม่สำเร็จ: ${e.message}`, null]; }
   }
   if (cmd !== 'suspect') {
     if (newCount) guildCards[id] = newCount; else delete guildCards[id];
@@ -186,9 +200,6 @@ async function handle(i) {
       if (why) return i.reply({ ...ephemeral, content: `❌ ใช้ <@&${r.id}> เป็น${STAR[s]}ไม่ได้: ${why}` });
     }
     const patch = {};
-    const a = i.options.getString('final_action'), t = i.options.getInteger('timeout_minutes');
-    if (a) patch.finalAction = a;
-    if (t) patch.timeoutMinutes = t;
     for (const [opt, key] of [['announce_channel', 'announceChannel'], ['trap_channel', 'trapChannel'],
       ['delete_log_channel', 'deleteLogChannel'], ['status_channel', 'statusChannel']]) {
       const ch = i.options.getChannel(opt);
@@ -202,7 +213,7 @@ async function handle(i) {
     if (Object.keys(patch).length) updateConfig(patch);
     const roleLine = (s) => `${STAR[s]}: ${config.roles[s] ? `<@&${config.roles[s]}>` : 'ยังไม่ได้ตั้ง'}`;
     return i.reply({ ...ephemeral, content: [
-      `⚙️ ดาวเขียว = **${actionText(config.finalAction)}** · ดาวแดง time out **${config.timeoutMinutes} นาที**`,
+      '⚙️ ดาวเขียว = **แบน** · ดาวแดง = **time out (เลือกเวลาทุกครั้ง)**',
       `📢 ช่องประกาศ: ${config.announceChannel ? `<#${config.announceChannel}>` : 'ช่องที่ใช้คำสั่ง'}`,
       `🪤 ช่องห้ามพิมพ์: ${config.trapChannel ? `<#${config.trapChannel}>` : 'ยังไม่ได้ตั้ง'}`,
       `🗑️ ช่องบันทึกข้อความที่ถูกลบ: ${config.deleteLogChannel ? `<#${config.deleteLogChannel}>` : 'ยังไม่ได้ตั้ง'}`,
@@ -235,9 +246,16 @@ async function handle(i) {
   if (!ids.length) return i.editReply('ไม่พบสมาชิก พิมพ์ `@ชื่อ` แล้วเลือกจากรายการ');
   const text = i.options.getString(cmd === 'dm' ? 'message' : 'reason');
 
+  // Red star (from /red, or a /yellow that reaches red): ask how long the time out is first.
+  let minutes = null;
+  if (cmd === 'red' || (cmd === 'yellow' && ids.some((id) => addYellow(cards[i.guildId]?.[id] ?? 0).stage === 'red'))) {
+    minutes = await askTimeout(i);
+    if (!minutes) return i.editReply({ content: '⌛ ไม่ได้เลือกเวลา time out: ยกเลิกแล้ว ไม่มีใครได้ดาว', components: [] });
+  }
+
   const adminLines = [], groups = new Map(); // offense -> { color, roleId, ids, names }
   for (const id of ids) { // one at a time to stay inside Discord's rate limits
-    const [a, p] = await handleOne(i, cmd, id, text);
+    const [a, p] = await handleOne(i, cmd, id, text, minutes);
     adminLines.push(a);
     if (p) {
       if (!groups.has(p.offense)) groups.set(p.offense, { color: p.color, roleId: p.roleId, ids: [], names: [], avatars: [] });
@@ -346,7 +364,7 @@ client.on('messageDelete', async (msg) => {
 client.on('messageCreate', async (msg) => {
   if (!config.trapChannel || msg.channelId !== config.trapChannel || !msg.inGuild() || msg.author.bot) return;
   const member = msg.member;
-  if (!member || member.permissions.has(PermissionFlagsBits.BanMembers)) return; // staff are exempt
+  if (!member || config.trapExempt.includes(member.id)) return; // only these accounts may type here, staff included
   if (!member.bannable) return console.log(`Trap: can't ban ${msg.author.tag} (role above the bot)`);
   const why = 'พิมพ์ในช่องห้ามพิมพ์';
   await sendDm(member, `คุณถูก ⛔ แบน จากเซิร์ฟเวอร์ **${msg.guild.name}**\nเหตุผล: ${why}`);

@@ -3,7 +3,7 @@ const parseUsers = (text) => [...new Set([...text.matchAll(/<@!?(\d+)>/g)].map((
 
 // The star roles, in order. Only one of these is worn at a time.
 const LADDER = ['yellow', 'red', 'green'];
-// What each /yellow gives: 1st and 2nd = yellow, 3rd = red (timeout), 4th = green (kick/ban).
+// What each /yellow gives: 1st and 2nd = yellow, 3rd = red (timeout), 4th = green (ban).
 const STEPS = ['yellow', 'yellow', 'red', 'green'];
 
 // One more yellow. Returns the stage and step reached; the count resets after the green star.
