@@ -15,7 +15,7 @@ function load(file, fallback) {
 // shortcut: rewrites the whole file on every change, fine for one server; move to SQLite if it grows big.
 const save = (file, data) => fs.writeFileSync(file, JSON.stringify(data, null, 2));
 
-const config = { roles: {}, announceChannel: null, trapChannel: null, deleteLogChannel: null, statusChannel: null, statusDmUsers: [], cardDmUsers: [], trapExempt: [], ...load(CONFIG_FILE, {}) };
+const config = { roles: {}, announceChannel: null, trapChannel: null, deleteLogChannel: null, statusChannel: null, commandLogChannel: null, statusDmUsers: [], cardDmUsers: [], trapExempt: [], ...load(CONFIG_FILE, {}) };
 const cards = load(CARDS_FILE, {}); // { guildId: { userId: yellowCount } }
 
 // Writes only the given keys on top of what's on disk now, so hand edits to config.json made
@@ -461,14 +461,28 @@ client.once('clientReady', async () => {
   console.log(`Online${shown ? ', trap channel shown again' : ''}`);
 });
 
-// DMs the cardDmUsers who used which command and with what, including attempts without permission.
-function reportCommand(i) {
+// Who used which command and with what, including attempts without permission.
+function commandReport(i) {
   const show = (o) => ({ 6: `<@${o.value}>`, 7: `<#${o.value}>`, 8: `<@&${o.value}>` })[o.type] ?? o.value;
-  const content = [`📝 <@${i.user.id}> (${i.user.username}) ใช้คำสั่ง **/${i.commandName}** ใน <#${i.channelId}>`,
-    ...i.options.data.map((o) => `- **${o.name}:** ${show(o)}`)].join('\n').slice(0, 2000);
-  for (const id of config.cardDmUsers.filter((id) => id !== i.user.id)) // no report for your own commands
+  return [`📝 <@${i.user.id}> (${i.user.username}) ใช้คำสั่ง **/${i.commandName}** ใน <#${i.channelId}>`,
+    ...i.options.data.map((o) => `- **${o.name}:** ${show(o)}`)].join('\n');
+}
+
+// DMs the report to the cardDmUsers (not for their own commands).
+function reportCommand(i) {
+  const content = commandReport(i).slice(0, 2000);
+  for (const id of config.cardDmUsers.filter((id) => id !== i.user.id))
     client.users.fetch(id).then((u) => u.send({ content, allowedMentions: { parse: [] } }))
       .catch((e) => console.error(`Command report to ${id} failed:`, e.message));
+}
+
+// Posts the report plus what the bot did (its reply to the admin) in the command log channel, for every command.
+async function logCommand(i) {
+  if (!config.commandLogChannel) return;
+  const reply = i.deferred || i.replied ? await i.fetchReply().then((m) => m.content, () => '') : '';
+  const content = `${commandReport(i)}${reply ? `\n**ผลลัพธ์:**\n${reply}` : ''}`.slice(0, 2000);
+  const ch = await client.channels.fetch(config.commandLogChannel).catch(() => null);
+  await ch?.send({ content, allowedMentions: { parse: [] } }).catch((e) => console.error('Command log failed:', e.message));
 }
 
 client.on('interactionCreate', async (i) => {
@@ -478,8 +492,9 @@ client.on('interactionCreate', async (i) => {
   catch (e) {
     console.error(e);
     const content = `❌ เกิดข้อผิดพลาด: ${e.message}`;
-    (i.deferred || i.replied ? i.editReply(content) : i.reply({ content, flags: MessageFlags.Ephemeral })).catch(() => {});
+    await (i.deferred || i.replied ? i.editReply(content) : i.reply({ content, flags: MessageFlags.Ephemeral })).catch(() => {});
   }
+  await logCommand(i);
 });
 
 if (!process.env.DISCORD_TOKEN || !process.env.GUILD_ID) {
