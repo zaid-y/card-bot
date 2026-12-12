@@ -2,6 +2,8 @@
 
 Helps admins enforce the rules: yellow cards, red cards, bans and DMs, for several members at once.
 
+There is no website to try: the bot runs inside a Discord server. Follow the setup below to add it to your own server.
+
 ## Setup (one time)
 
 1. Go to https://discord.com/developers/applications and click **New Application**.
